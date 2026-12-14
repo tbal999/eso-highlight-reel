@@ -1,0 +1,23 @@
+# Copy to config.toml and change what you need. Anything left out uses the default shown here.
+
+[streak]
+window_s = 20       # a kill within this many seconds of the last one extends the streak
+min_tier = 2        # smallest streak that gets a clip (2 = double kill)
+pre_roll_s = 5      # clip starts this long before the first kill
+post_roll_s = 4     # and ends this long after the last kill
+
+[screen]
+monitor = 0                 # screen ESO is on; `python -m highlightreel monitors` lists them
+region = [0, 0, 320, 120]   # left, top, right, bottom (pixels) searched for the addon's strip
+fps = 30                    # how often the strip is read
+backend = "auto"            # auto | dxcam | mss
+
+[obs]
+host = "localhost"
+port = 4455
+password = ""               # OBS > Tools > WebSocket Server Settings; or set HIGHLIGHTREEL_OBS_PASSWORD
+start_buffer = true         # start OBS's replay buffer if it isn't running
+
+[clips]
+dir = ""                    # empty = <OBS recording folder>\highlightreel
+keep_full_replay = false    # keep OBS's untrimmed replay file next to each clip

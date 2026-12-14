@@ -1,0 +1,29 @@
+[project]
+name = "highlightreel"
+version = "0.1.0"
+description = "Clips Elder Scrolls Online kill streaks with OBS."
+requires-python = ">=3.11"
+dependencies = [
+    "dxcam",
+    "mss",
+    "numpy",
+    "obsws-python",
+    "imageio-ffmpeg",
+    "pillow",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+highlightreel = "highlightreel.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["highlightreel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
