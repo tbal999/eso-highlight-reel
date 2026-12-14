@@ -6,7 +6,7 @@ from tests.helpers import busy_background, draw_strip, scaled
 
 
 @pytest.mark.parametrize("seq", range(8))
-@pytest.mark.parametrize("event", ["idle", "kill", "death", "test"])
+@pytest.mark.parametrize("event", ["idle", "kill", "death", "test", "duel_start", "duel_won", "duel_lost"])
 def test_every_seq_and_event(seq, event):
     img = draw_strip(np.zeros((40, 100, 3), np.uint8), 0, 0, 8, seq, event)
     r = StripDecoder().read(img)

@@ -5,7 +5,8 @@
 -- Strip, left to right, one cell each:
 --   [magenta] [cyan]  marker, lets the reader find the strip
 --   [sequence]        colour for a counter 0-7, bumped on every event (two kills = two changes)
---   [event]           blue = idle, green = kill, red = death, yellow = test kill
+--   [event]           blue = idle, green = kill, red = death, yellow = test kill,
+--                     white = duel started, cyan = duel won, magenta = duel lost
 
 local ADDON = "HighlightReel"
 local TAG = "|c66CC66[HighlightReel]|r "
@@ -21,12 +22,16 @@ local EVENT_COLORS = {
     kill = {0, 1, 0},
     death = {1, 0, 0},
     test = {1, 1, 0},
+    duel_start = {1, 1, 1},
+    duel_won = {0, 1, 1},
+    duel_lost = {1, 0, 1},
 }
 local MARKER = { {1, 0, 1}, {0, 1, 1} }
 
 local HOLD_MS = 250        -- each event stays on screen at least this long (reader polls ~30 Hz)
 local DEDUPE_MS = 1000     -- same target killed twice within this window = one kill
 local SHOW_AFTER_TEST_MS = 60000
+local SHOW_AFTER_DUEL_MS = 5000   -- keep the strip up long enough for the result to be read
 
 local defaults = {
     debug = false,
@@ -47,6 +52,7 @@ local lastShownAt = 0
 local recentTargets = {}
 local showUntil = 0
 local testRunning = false
+local duelActive = false
 
 local function Print(msg) d(TAG .. msg) end
 local function Debug(msg) if sv and sv.debug then Print("|c999999" .. msg .. "|r") end end
@@ -74,7 +80,7 @@ end
 
 local function UpdateVisibility()
     if not win then return end
-    local visible = sv.always or InScope() or Now() < showUntil
+    local visible = sv.always or InScope() or duelActive or Now() < showUntil
     win:SetHidden(not visible)
 end
 
@@ -163,9 +169,52 @@ local function OnBattlegroundKill(_, ...)
     Debug("BG kill event: " .. table.concat(parts, ", "))
 end
 
+local function OnDuelStarted()
+    duelActive = true
+    Debug("duel started")
+    Emit("duel_start")
+end
+
+-- ESO: duelResult is DUEL_RESULT_WON or DUEL_RESULT_FORFEIT; wasLocalPlayersResult says whether
+-- that result belongs to you (you won / you forfeited) or to your opponent.
+local function OnDuelFinished(_, duelResult, wasLocalPlayersResult, ...)
+    local won
+    if duelResult == DUEL_RESULT_FORFEIT then
+        won = not wasLocalPlayersResult
+    else
+        won = wasLocalPlayersResult and true or false
+    end
+    local extra = {}
+    for i = 1, select("#", ...) do extra[#extra + 1] = tostring((select(i, ...))) end
+    Debug(string.format("duel finished: result=%s mine=%s -> %s (%s)", tostring(duelResult),
+        tostring(wasLocalPlayersResult), won and "WON" or "LOST", table.concat(extra, ", ")))
+    duelActive = false
+    showUntil = math.max(showUntil, Now() + SHOW_AFTER_DUEL_MS)
+    Emit(won and "duel_won" or "duel_lost")
+end
+
+local function RunDuelTest(rest)
+    local outcome, secs = rest:match("^(%a*)%s*(%d*)$")
+    local won = outcome ~= "lose" and outcome ~= "lost"
+    secs = math.max(1, math.min(tonumber(secs) or 8, 600))
+    showUntil = Now() + (secs + 10) * 1000
+    UpdateVisibility()
+    Print(string.format("test duel: starts now, %s in %d s", won and "you win" or "you lose", secs))
+    Emit("duel_start")
+    zo_callLater(function()
+        Print("test duel over: " .. (won and "won" or "lost"))
+        Emit(won and "duel_won" or "duel_lost")
+    end, secs * 1000)
+end
+
 local function RunTest(arg)
     showUntil = Now() + SHOW_AFTER_TEST_MS
     UpdateVisibility()
+    local sub, rest = arg:match("^(%S*)%s*(.-)$")
+    if sub == "duel" then
+        RunDuelTest(rest)
+        return
+    end
     if arg == "death" then
         Print("test: death")
         Emit("death")
@@ -191,6 +240,7 @@ local function Status()
         sv.debug and "on" or "off", seq))
     Print("/hr test [n]  - fake n kills 2 s apart (default 3); shows the strip for 60 s")
     Print("/hr test death - fake a death")
+    Print("/hr test duel [win|lose] [seconds] - fake a duel (default: win after 8 s)")
     Print("/hr where bg|pvp|all - where real kills count (default bg)")
     Print("/hr always - toggle showing the strip everywhere")
     Print("/hr size <n>, /hr pos <x> <y>, /hr reset - strip size and position")
@@ -243,6 +293,10 @@ local function OnLoaded(_, name)
     EVENT_MANAGER:AddFilterForEvent(ADDON .. "KB", EVENT_COMBAT_EVENT,
         REGISTER_FILTER_COMBAT_RESULT, ACTION_RESULT_KILLING_BLOW)
     EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_PLAYER_DEAD, OnPlayerDead)
+    if EVENT_DUEL_STARTED then
+        EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_DUEL_STARTED, OnDuelStarted)
+        EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_DUEL_FINISHED, OnDuelFinished)
+    end
     if EVENT_BATTLEGROUND_KILL then
         EVENT_MANAGER:RegisterForEvent(ADDON, EVENT_BATTLEGROUND_KILL, OnBattlegroundKill)
     end

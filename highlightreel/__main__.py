@@ -92,6 +92,15 @@ def cmd_fake(cfg, args):
     worker = ClipWorker(cfg, obs, clips_dir, log)
     worker.start()
     w = Watcher(cfg, worker, log)
+    if args.duel:
+        say(f"faking a {args.duel:.0f} s duel you win")
+        w.duel_started(time.time())
+        time.sleep(args.duel)
+        w.duel_finished(time.time(), won=True, test=True)
+        worker.finish()
+        for p in worker.saved:
+            print(p)
+        sys.exit(0 if worker.saved else 1)
     say(f"faking {args.kills} kills {args.gap} s apart; clip expected {cfg.streak.window_s:.0f} s after the last")
     for i in range(args.kills):
         if i:
@@ -150,6 +159,7 @@ def main(argv=None):
     f = sub.add_parser("fake", help="fake a streak and save a real clip (no game needed)")
     f.add_argument("kills", type=int, nargs="?", default=3)
     f.add_argument("--gap", type=float, default=2.0, help="seconds between kills")
+    f.add_argument("--duel", type=float, metavar="SECONDS", help="fake a duel of this length instead")
     rp = sub.add_parser("replay", help="re-run the streak rules over a session log")
     rp.add_argument("log")
     args = p.parse_args(argv)

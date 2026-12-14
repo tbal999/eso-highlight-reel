@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -26,28 +27,39 @@ def duration(path: Path) -> float:
     return int(h) * 3600 + int(mnt) * 60 + float(s)
 
 
-def window(streak: Streak, file_end: float, file_len: float, pre: float, post: float) -> tuple[float, float]:
-    """(start offset in the file, length) covering first kill - pre .. last kill + post.
+@dataclass
+class Moment:
+    """Something worth a clip: footage wanted from `start` to `end` (wall-clock seconds)."""
+    start: float
+    end: float
+    label: str            # goes in the file name, e.g. "3x-kill" or "duel-won"
+    stamp: float          # time shown in the file name (first kill, duel start)
+    test: bool = False
+
+    @classmethod
+    def from_streak(cls, s: Streak, pre: float, post: float) -> "Moment":
+        return cls(s.first - pre, s.last + post, f"{s.tier}x-kill", s.first, s.test)
+
+
+def window(m: Moment, file_end: float, file_len: float) -> tuple[float, float]:
+    """(start offset in the file, length) covering m.start .. m.end, clamped to the footage.
 
     file_end is the wall-clock time the replay was saved (the end of its footage)."""
     file_start = file_end - file_len
-    want_start = max(streak.first - pre, file_start)
-    want_end = min(streak.last + post, file_end)
+    want_start = max(m.start, file_start)
+    want_end = min(m.end, file_end)
     return want_start - file_start, max(0.5, want_end - want_start)
 
 
-def clip_name(streak: Streak) -> str:
-    stamp = datetime.fromtimestamp(streak.first).strftime("%H-%M-%S")
-    tags = [f"{streak.tier}x-kill"]
-    if streak.test:
-        tags.append("test")
-    return f"{stamp}_{'_'.join(tags)}"
+def clip_name(m: Moment) -> str:
+    stamp = datetime.fromtimestamp(m.stamp).strftime("%H-%M-%S")
+    return f"{stamp}_{m.label}" + ("_test" if m.test else "")
 
 
-def out_path(clips_dir: Path, streak: Streak, ext: str = ".mp4") -> Path:
-    day = clips_dir / datetime.fromtimestamp(streak.first).strftime("%Y-%m-%d")
+def out_path(clips_dir: Path, m: Moment, ext: str = ".mp4") -> Path:
+    day = clips_dir / datetime.fromtimestamp(m.stamp).strftime("%Y-%m-%d")
     day.mkdir(parents=True, exist_ok=True)
-    base = clip_name(streak)
+    base = clip_name(m)
     p = day / f"{base}{ext}"
     n = 2
     while p.exists():

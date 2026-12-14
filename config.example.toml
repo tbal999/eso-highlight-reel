@@ -6,6 +6,11 @@ min_tier = 2        # smallest streak that gets a clip (2 = double kill)
 pre_roll_s = 5      # clip starts this long before the first kill
 post_roll_s = 4     # and ends this long after the last kill
 
+[duel]
+clip = "all"        # all | won | off: which duels get a clip (the whole duel, start to finish)
+pre_roll_s = 5      # clip starts this long before the duel starts
+post_roll_s = 4     # and ends this long after it's decided
+
 [screen]
 monitor = 0                 # screen ESO is on; `python -m highlightreel monitors` lists them
 region = [0, 0, 320, 120]   # left, top, right, bottom (pixels) searched for the addon's strip

@@ -7,6 +7,7 @@
 #   make monitors         list screens; then e.g. make run MONITOR=1
 #   make check-obs        test the OBS connection and replay buffer
 #   make fake             no game: fake a 3x streak and save a real clip (KILLS=5 for more)
+#   make fake DUEL=60     no game: fake a 60 s duel and save the whole thing
 #   make snap             grab the strip region to logs/ and decode it
 #   make addon            copy the addon into ESO's AddOns folder
 #   make replay LOG=logs/2026-12-13.jsonl
@@ -16,6 +17,7 @@ PY := .venv/Scripts/python.exe
 BOOT_PY ?= py.exe -3.13
 MONITOR ?=
 KILLS ?= 3
+DUEL ?=
 LOG ?=
 
 APP := $(PY) -m highlightreel $(if $(MONITOR),--monitor $(MONITOR),)
@@ -24,7 +26,7 @@ APP := $(PY) -m highlightreel $(if $(MONITOR),--monitor $(MONITOR),)
 
 help:
 	@echo "make setup | run | watch | monitors | check-obs | fake | snap | addon | replay LOG=... | test"
-	@echo "options: MONITOR=n  KILLS=n"
+	@echo "options: MONITOR=n  KILLS=n  DUEL=seconds"
 
 setup:
 	$(BOOT_PY) -m venv .venv
@@ -45,7 +47,7 @@ check-obs:
 	$(APP) check-obs
 
 fake:
-	$(APP) fake $(KILLS)
+	$(APP) fake $(KILLS) $(if $(DUEL),--duel $(DUEL),)
 
 snap:
 	$(APP) snap

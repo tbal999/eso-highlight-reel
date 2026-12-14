@@ -41,43 +41,42 @@ class ClipWorker(threading.Thread):
     def __init__(self, cfg: Config, obs: Obs, clips_dir: Path, log: SessionLog):
         super().__init__(daemon=True)
         self.cfg, self.obs, self.clips_dir, self.log = cfg, obs, clips_dir, log
-        self.jobs: queue.Queue[Streak | None] = queue.Queue()
+        self.jobs: queue.Queue[clip.Moment | None] = queue.Queue()
         self.saved: list[Path] = []
 
-    def submit(self, s: Streak) -> None:
-        self.jobs.put(s)
+    def submit(self, m: clip.Moment) -> None:
+        self.jobs.put(m)
 
     def finish(self) -> None:
         self.jobs.put(None)
         self.join()
 
     def run(self) -> None:
-        while (s := self.jobs.get()) is not None:
+        while (m := self.jobs.get()) is not None:
             try:
-                self.saved.append(self.save(s))
+                self.saved.append(self.save(m))
             except Exception as e:  # noqa: BLE001 - report and keep watching
-                say(f"!! clip for {s.tier}x streak failed: {e}")
-                self.log.write("clip_failed", tier=s.tier, error=str(e))
+                say(f"!! clip for {m.label} failed: {e}")
+                self.log.write("clip_failed", label=m.label, error=str(e))
 
-    def save(self, s: Streak) -> Path:
-        st = self.cfg.streak
-        # Footage must reach past the last kill by the post-roll before we save.
-        wait = s.last + st.post_roll_s - time.time()
+    def save(self, m: clip.Moment) -> Path:
+        # Footage must reach past the moment's end (last kill / duel end + post-roll) before we save.
+        wait = m.end - time.time()
         if wait > 0:
             time.sleep(wait)
         self.obs.ensure_buffer(self.cfg.obs.start_buffer)
         src, end = self.obs.save()
         length = clip.duration(src)
-        start, dur = clip.window(s, end, length, st.pre_roll_s, st.post_roll_s)
-        if s.first - st.pre_roll_s < end - length:
-            say(f"   streak is longer than the {length:.0f} s replay buffer; clip starts at the buffer's start")
-        dst = clip.out_path(self.clips_dir, s)
+        start, dur = clip.window(m, end, length)
+        if m.start < end - length:
+            say(f"   {m.label} is longer than the {length:.0f} s replay buffer; clip starts at the buffer's start")
+        dst = clip.out_path(self.clips_dir, m)
         clip.trim(src, dst, start, dur)
         if not self.cfg.clips.keep_full_replay:
             src.unlink(missing_ok=True)
         say(f">> saved {dst.name}  ({dur:.1f} s, from {start:.1f} s into a {length:.1f} s replay)")
-        self.log.write("clip", tier=s.tier, path=str(dst), start=round(start, 2), length=round(dur, 2),
-                       replay_len=round(length, 2), test=s.test)
+        self.log.write("clip", label=m.label, path=str(dst), start=round(start, 2), length=round(dur, 2),
+                       replay_len=round(length, 2), test=m.test)
         return dst
 
 
@@ -97,6 +96,7 @@ class Watcher:
         self.cfg, self.worker, self.log = cfg, worker, log
         self.tracker = StreakTracker(cfg.streak.window_s)
         self.last_seq: int | None = None
+        self.duel_start: float | None = None
 
     def kill(self, t: float, test: bool = False) -> None:
         self._finished(self.tracker.on_kill(t, test))
@@ -121,11 +121,34 @@ class Watcher:
         self.log.write("streak", tier=s.tier, end=s.end_reason, kills=[round(k, 3) for k in s.kills],
                        test=s.test, clipped=big and self.worker is not None)
         if big and self.worker:
-            self.worker.submit(s)
+            st = self.cfg.streak
+            self.worker.submit(clip.Moment.from_streak(s, st.pre_roll_s, st.post_roll_s))
+
+    def duel_started(self, t: float) -> None:
+        self.duel_start = t
+        say("duel started")
+        self.log.write("duel_start")
+
+    def duel_finished(self, t: float, won: bool, test: bool = False) -> None:
+        dc = self.cfg.duel
+        result = "won" if won else "lost"
+        start, self.duel_start = self.duel_start, None
+        took = f"{t - start:.0f} s" if start else "start not seen"
+        want = dc.clip == "all" or (dc.clip == "won" and won)
+        action = ("  -> saving clip" if self.worker else "  -> would clip (no OBS)") if want else ""
+        say(f"duel {result.upper()} ({took}){action}")
+        self.log.write("duel_end", won=won, started=round(start, 3) if start else None)
+        if want and self.worker:
+            # Whole duel: from its start minus pre-roll. If the start was missed (watcher started
+            # mid-duel), take as much as the replay buffer holds.
+            begin = start - dc.pre_roll_s if start else 0.0
+            self.worker.submit(clip.Moment(begin, t + dc.post_roll_s, f"duel-{result}", start or t, test))
 
     def on_reading(self, seq: int, event: str, t: float) -> None:
         if self.last_seq is None:
-            self.last_seq = seq          # first sight of the strip: baseline, not an event
+            self.last_seq = seq          # first sight of the strip: baseline, not an event...
+            if event == "duel_start":    # ...except a duel start: outside battlegrounds the strip
+                self.duel_started(t)     # only appears when a duel begins
             return
         if seq == self.last_seq:
             return
@@ -141,6 +164,10 @@ class Watcher:
             self.kill(t, test=event == "test")
         elif event == "death":
             self.death(t)
+        elif event == "duel_start":
+            self.duel_started(t)
+        elif event in ("duel_won", "duel_lost"):
+            self.duel_finished(t, won=event == "duel_won")
 
 
 def run(cfg: Config, use_obs: bool = True) -> None:
@@ -158,7 +185,7 @@ def run(cfg: Config, use_obs: bool = True) -> None:
     say(f"reading screen region {cfg.screen.region} on monitor {cfg.screen.monitor} with {grab.backend}"
         + (f" ({'; '.join(grab.errors)})" if grab.errors else ""))
     say(f"log: {log.path}")
-    say("waiting for the HighlightReel strip (it shows in battlegrounds, or after /hr test). Ctrl+C to stop.")
+    say("waiting for the HighlightReel strip (it shows in battlegrounds, duels, or after /hr test). Ctrl+C to stop.")
     log.write("start", region=cfg.screen.region, backend=grab.backend)
 
     decoder = StripDecoder()
@@ -182,7 +209,7 @@ def run(cfg: Config, use_obs: bool = True) -> None:
                 if lost_since is None:
                     lost_since = t0
                 elif not lost_said and t0 - lost_since > 2:
-                    say("strip not visible (left the battleground, menu open, or alt-tabbed)")
+                    say("strip not visible (left the battleground, duel over, menu open, or alt-tabbed)")
                     log.write("strip_lost")
                     lost_said = True
             w.tick(t0)
@@ -194,7 +221,7 @@ def run(cfg: Config, use_obs: bool = True) -> None:
         s = w.tracker.stop()
         if s and s.tier >= cfg.streak.min_tier and worker:
             say(f"saving the {s.tier}x streak in progress first")
-            worker.submit(s)
+            worker.submit(clip.Moment.from_streak(s, cfg.streak.pre_roll_s, cfg.streak.post_roll_s))
         if worker:
             worker.finish()
         log.write("stop")

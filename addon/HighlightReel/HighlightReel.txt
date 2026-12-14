@@ -1,8 +1,8 @@
 ## Title: HighlightReel
-## Description: Shows your killing blows and deaths as a tiny colour strip that the highlightreel app reads to clip kill streaks.
+## Description: Shows your killing blows, deaths and duels as a tiny colour strip that the highlightreel app reads to clip kill streaks.
 ## Author: @xotonoc
-## Version: 1.0.0
-## AddOnVersion: 100
+## Version: 1.1.0
+## AddOnVersion: 110
 ## APIVersion: 101051 101052
 ## SavedVariables: HighlightReelSV
 

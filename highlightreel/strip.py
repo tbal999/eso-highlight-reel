@@ -3,7 +3,8 @@
 Strip, left to right, one square cell each:
     [magenta] [cyan]   marker
     [sequence]         one of 8 colours, counter 0-7, bumped on every event
-    [event]            blue idle, green kill, red death, yellow test kill
+    [event]            blue idle, green kill, red death, yellow test kill,
+                       white duel started, cyan duel won, magenta duel lost
 
 Colours are corners of the RGB cube, so each channel is just "low" or "high"; anything in
 between (blur, a menu drawn over it, a different screen) reads as "no strip".
@@ -21,7 +22,8 @@ HIGH = 185   # at or above this is "on"
 
 SEQ_COLORS = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1),
               (1, 1, 0), (0, 1, 1), (1, 0, 1), (1, 1, 1)]
-EVENT_COLORS = {(0, 0, 1): "idle", (0, 1, 0): "kill", (1, 0, 0): "death", (1, 1, 0): "test"}
+EVENT_COLORS = {(0, 0, 1): "idle", (0, 1, 0): "kill", (1, 0, 0): "death", (1, 1, 0): "test",
+                (1, 1, 1): "duel_start", (0, 1, 1): "duel_won", (1, 0, 1): "duel_lost"}
 MAGENTA = (1, 0, 1)
 CYAN = (0, 1, 1)
 
@@ -29,7 +31,7 @@ CYAN = (0, 1, 1)
 @dataclass(frozen=True)
 class Reading:
     seq: int
-    event: str          # idle | kill | death | test
+    event: str          # idle | kill | death | test | duel_start | duel_won | duel_lost
     x: int              # left edge of the marker, in the grabbed image
     y: int              # vertical centre of the strip
     cell: float         # cell width in pixels (fractional when the UI is scaled)

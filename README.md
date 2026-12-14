@@ -17,6 +17,11 @@ within 20 s of the previous one; it ends after 20 s without a kill, or when you 
 (battleground fights have lulls; change `window_s` in config.toml).
 Real kills count only in battlegrounds (`/hr where` changes that).
 
+**Duels** are clipped whole, wherever you duel: from 5 s before the duel starts to 4 s after
+it's decided, named `21-04-55_duel-won.mp4` or `..._duel-lost.mp4`. `[duel] clip` in
+`config.toml` picks `all`, `won` or `off`. A duel longer than the replay buffer (minus ~10 s)
+loses its opening; 180 s covers duels up to about 2 min 50 s.
+
 ## One-time setup
 
 1. **Addon**: copy `addon/HighlightReel` to
@@ -66,10 +71,12 @@ saved first).
 | `snap` | grab the strip region to `logs\snap-*.png` and say what was read |
 | `check-obs` | OBS version, replay buffer state and length |
 | `fake [N] [--gap S]` | no game: fake an N-kill streak and save a real clip through OBS |
+| `fake --duel S` | no game: fake an S-second duel and save it (`make fake DUEL=60`) |
 | `replay logs\X.jsonl` | re-run the streak rules over a session log (try other settings) |
 
 In game: `/hr` status and help, `/hr test 3` three fake kills (the strip shows for 60 s),
-`/hr test death`, `/hr debug` prints every killing blow and death the addon sees,
+`/hr test death`, `/hr test duel [win|lose] [seconds]` (a fake duel, default a win after 8 s),
+`/hr debug` prints every killing blow and death the addon sees,
 `/hr where bg|pvp|all`, `/hr size N`, `/hr pos X Y`.
 
 ## Testing in game
