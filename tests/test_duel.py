@@ -65,3 +65,24 @@ def test_kills_during_duel_still_streak(tmp_path):
     w.on_reading(4, "duel_won", 10.0)
     w.tick(40.0)
     assert sorted(m.label for m in w.worker.moments) == ["2x-kill", "duel-won"]
+
+
+def test_nothing_is_watched_while_obs_is_away(tmp_path, capsys):
+    w = watcher(tmp_path)
+    for seq in (1, 2, 3):                  # a duel comes and goes without OBS
+        w.skip(seq)
+    assert w.worker.moments == [] and "duel" not in capsys.readouterr().out
+    w.on_reading(4, "duel_start", 100.0)   # OBS is back: the next one counts, nothing "missed"
+    w.on_reading(5, "duel_won", 160.0)
+    assert [m.start for m in w.worker.moments] == [95.0]
+    assert "missed" not in capsys.readouterr().out
+
+
+def test_obs_closing_mid_duel_drops_it(tmp_path, capsys):
+    w = watcher(tmp_path)
+    w.on_reading(1, "duel_start", 100.0)
+    w.skip(1)
+    w.skip(None)
+    assert capsys.readouterr().out.count("dropped the duel") == 1
+    w.on_reading(2, "duel_won", 160.0)     # OBS came back before the end: clip what there is
+    assert [m.start for m in w.worker.moments] == [0.0]

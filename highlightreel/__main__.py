@@ -10,7 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as config_mod
-from .app import ClipWorker, SessionLog, Watcher, connect_obs, run, say
+from .app import ClipWorker, SessionLog, Watcher, run, say
+from .link import ObsLink
 from .obs import Obs, ObsError
 
 
@@ -85,11 +86,10 @@ def cmd_check_obs(cfg, args):
 def cmd_fake(cfg, args):
     """No game needed: fake a streak of N kills and run the real clip path (OBS save + trim)."""
     log = SessionLog(cfg.logs_dir)
-    try:
-        obs, clips_dir = connect_obs(cfg)
-    except ObsError as e:
-        sys.exit(f"OBS: {e}")
-    worker = ClipWorker(cfg, obs, clips_dir, log)
+    link = ObsLink(cfg, say)
+    link.start()
+    link.wait_ready()
+    worker = ClipWorker(cfg, link, log)
     worker.start()
     w = Watcher(cfg, worker, log)
     if args.duel:

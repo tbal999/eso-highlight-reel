@@ -74,6 +74,11 @@ saved first).
 | `fake --duel S` | no game: fake an S-second duel and save it (`make fake DUEL=60`) |
 | `replay logs\X.jsonl` | re-run the streak rules over a session log (try other settings) |
 
+`run` can be started before OBS or ESO. It waits for whatever is missing and prints its state when
+that changes: `[WAITING FOR OBS]`, `[OBS STARTING]`, `[REPLAY BUFFER OFF]`, `[NO SCREEN]`, `[READY]`
+(no battleground or duel yet), `[WATCHING]`. Closing OBS or switching a screen off doesn't stop it.
+Kills and duels only count while OBS is recording; one in progress when that stops is dropped.
+
 In game: `/hr` status and help, `/hr test 3` three fake kills (the strip shows for 60 s),
 `/hr test death`, `/hr test duel [win|lose] [seconds]` (a fake duel, default a win after 8 s),
 `/hr debug` prints every killing blow and death the addon sees,

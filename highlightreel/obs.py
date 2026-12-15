@@ -7,13 +7,34 @@ import time
 from pathlib import Path
 
 import obsws_python as obsws
+from obsws_python.error import OBSSDKError, OBSSDKRequestError, OBSSDKTimeoutError
+from websocket import WebSocketTimeoutException
 
 # obsws-python logs every failed request at ERROR level; we handle those ourselves.
 logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
 
 
+NOT_READY = 207         # obs-websocket answers this while OBS is still loading
+
+
 class ObsError(RuntimeError):
     pass
+
+
+class ObsClosed(ObsError):
+    """Nobody answers: OBS isn't running, or its websocket server is off."""
+
+
+class ObsLoading(ObsError):
+    """OBS is there but doesn't take requests yet."""
+
+
+class ObsPassword(ObsError):
+    pass
+
+
+class ObsBufferOff(ObsError):
+    """The replay buffer isn't enabled in OBS's settings."""
 
 
 class Obs:
@@ -22,20 +43,37 @@ class Obs:
             host = "localhost"
         try:
             self.cl = obsws.ReqClient(host=host, port=port, password=password or None, timeout=timeout)
-        except ConnectionRefusedError as e:
-            raise ObsError(
-                f"can't reach OBS at {host}:{port}. Is OBS running, with Tools > WebSocket Server "
-                "Settings > Enable WebSocket server ticked?") from e
-        except Exception as e:  # noqa: BLE001 - auth failures etc. come as various types
-            raise ObsError(f"OBS connection failed: {e!r}. Check the port and password.") from e
+        except (TimeoutError, WebSocketTimeoutException) as e:
+            raise ObsLoading("OBS isn't answering yet") from e
+        except OBSSDKError as e:
+            raise ObsPassword("OBS refused the password; check [obs] password in config.toml") from e
+        except Exception as e:  # noqa: BLE001 - refused, reset, closed mid-handshake...
+            raise ObsClosed(f"can't reach OBS at {host}:{port}. Is OBS running, with Tools > WebSocket Server "
+                            "Settings > Enable WebSocket server ticked?") from e
+
+    def _ask(self, request, *args):
+        """Send a request, turning the library's many failures into the ones we act on."""
+        try:
+            return request(*args)
+        except OBSSDKTimeoutError as e:
+            raise ObsLoading("OBS isn't answering") from e
+        except OBSSDKRequestError as e:
+            if e.code == NOT_READY:
+                raise ObsLoading("OBS is still starting") from e
+            raise ObsError(f"OBS said no: {e}") from e
+        except Exception as e:  # noqa: BLE001 - the socket died, in one of several ways
+            raise ObsClosed("OBS closed the connection") from e
+
+    def record_dir(self) -> Path:
+        return Path(self._ask(self.cl.get_record_directory).record_directory)
 
     def info(self) -> dict:
-        v = self.cl.get_version()
+        v = self._ask(self.cl.get_version)
         out = {"obs": v.obs_version, "websocket": v.obs_web_socket_version,
-               "record_dir": self.cl.get_record_directory().record_directory}
+               "record_dir": str(self.record_dir())}
         try:
             out["buffer_running"] = self.buffer_running()
-        except ObsError:
+        except ObsBufferOff:
             out["buffer_running"] = "NOT ENABLED (Settings > Output > Replay Buffer > Enable Replay Buffer)"
         try:
             mode = self.cl.get_profile_parameter("Output", "Mode").parameter_value or "Simple"
@@ -55,16 +93,14 @@ class Obs:
 
     def buffer_running(self) -> bool:
         try:
-            return bool(self.cl.get_replay_buffer_status().output_active)
-        except Exception as e:  # noqa: BLE001
-            raise ObsError(f"replay buffer unavailable: {e!r}. Enable it in Settings > Output > Replay Buffer.") from e
+            return bool(self._ask(self.cl.get_replay_buffer_status).output_active)
+        except (ObsClosed, ObsLoading):
+            raise
+        except ObsError as e:
+            raise ObsBufferOff("the replay buffer is off; enable it in Settings > Output > Replay Buffer") from e
 
-    def ensure_buffer(self, start: bool = True, wait: float = 10.0) -> None:
-        if self.buffer_running():
-            return
-        if not start:
-            raise ObsError("the OBS replay buffer is not running (start it in OBS, or set start_buffer = true)")
-        self.cl.start_replay_buffer()
+    def start_buffer(self, wait: float = 10.0) -> None:
+        self._ask(self.cl.start_replay_buffer)
         deadline = time.time() + wait
         while time.time() < deadline:
             if self.buffer_running():
@@ -74,15 +110,17 @@ class Obs:
 
     def _last_replay(self) -> str | None:
         try:
-            return self.cl.get_last_replay_buffer_replay().saved_replay_path
-        except Exception:  # noqa: BLE001 - errors until the first save of this OBS session
+            return getattr(self._ask(self.cl.get_last_replay_buffer_replay), "saved_replay_path", None)
+        except ObsClosed:
+            raise                  # don't sit out the whole timeout
+        except ObsError:           # until the first save of this OBS session
             return None
 
     def save(self, timeout: float = 30.0) -> tuple[Path, float]:
         """Save the replay buffer. Returns (file, time.time() of the save request = end of the footage)."""
         before = self._last_replay()
         t = time.time()
-        self.cl.save_replay_buffer()
+        self._ask(self.cl.save_replay_buffer)
         deadline = time.time() + timeout
         path = None
         while time.time() < deadline:

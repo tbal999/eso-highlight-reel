@@ -11,10 +11,11 @@ from pathlib import Path
 
 from . import clip
 from .config import Config
-from .obs import Obs, ObsError
+from .link import ObsLink
 from .screen import Grabber
+from .state import State, Status
 from .streak import Streak, StreakTracker
-from .strip import StripDecoder
+from .strip import Reading, StripDecoder
 
 
 def say(msg: str) -> None:
@@ -38,39 +39,42 @@ class SessionLog:
 class ClipWorker(threading.Thread):
     """Saves clips one after another so the watcher never stalls on OBS or ffmpeg."""
 
-    def __init__(self, cfg: Config, obs: Obs, clips_dir: Path, log: SessionLog):
+    def __init__(self, cfg: Config, link: ObsLink, log: SessionLog):
         super().__init__(daemon=True)
-        self.cfg, self.obs, self.clips_dir, self.log = cfg, obs, clips_dir, log
-        self.jobs: queue.Queue[clip.Moment | None] = queue.Queue()
+        self.cfg, self.link, self.log = cfg, link, log
+        self.jobs: queue.Queue[tuple[clip.Moment, int] | None] = queue.Queue()
         self.saved: list[Path] = []
 
     def submit(self, m: clip.Moment) -> None:
-        self.jobs.put(m)
+        self.jobs.put((m, self.link.epoch))
 
     def finish(self) -> None:
         self.jobs.put(None)
         self.join()
 
     def run(self) -> None:
-        while (m := self.jobs.get()) is not None:
+        while (job := self.jobs.get()) is not None:
+            m, epoch = job
             try:
-                self.saved.append(self.save(m))
+                self.saved.append(self.save(m, epoch))
             except Exception as e:  # noqa: BLE001 - report and keep watching
                 say(f"!! clip for {m.label} failed: {e}")
                 self.log.write("clip_failed", label=m.label, error=str(e))
 
-    def save(self, m: clip.Moment) -> Path:
+    def save(self, m: clip.Moment, epoch: int) -> Path:
         # Footage must reach past the moment's end (last kill / duel end + post-roll) before we save.
         wait = m.end - time.time()
         if wait > 0:
             time.sleep(wait)
-        self.obs.ensure_buffer(self.cfg.obs.start_buffer)
-        src, end = self.obs.save()
+        with self.link.use(epoch) as (obs, clips_dir):
+            src, end = obs.save()
         length = clip.duration(src)
+        if m.end <= end - length:
+            raise RuntimeError(f"it's older than the {length:.0f} s of footage OBS has (kept {src.name})")
         start, dur = clip.window(m, end, length)
         if m.start < end - length:
             say(f"   {m.label} is longer than the {length:.0f} s replay buffer; clip starts at the buffer's start")
-        dst = clip.out_path(self.clips_dir, m)
+        dst = clip.out_path(clips_dir, m)
         clip.trim(src, dst, start, dur)
         if not self.cfg.clips.keep_full_replay:
             src.unlink(missing_ok=True)
@@ -78,17 +82,6 @@ class ClipWorker(threading.Thread):
         self.log.write("clip", label=m.label, path=str(dst), start=round(start, 2), length=round(dur, 2),
                        replay_len=round(length, 2), test=m.test)
         return dst
-
-
-def connect_obs(cfg: Config) -> tuple[Obs, Path]:
-    obs = Obs(cfg.obs.host, cfg.obs.port, cfg.obs.password)
-    obs.ensure_buffer(cfg.obs.start_buffer)
-    if cfg.clips.dir:
-        clips_dir = Path(cfg.clips.dir)
-    else:
-        clips_dir = Path(obs.cl.get_record_directory().record_directory) / "highlightreel"
-    clips_dir.mkdir(parents=True, exist_ok=True)
-    return obs, clips_dir
 
 
 class Watcher:
@@ -144,6 +137,18 @@ class Watcher:
             begin = start - dc.pre_roll_s if start else 0.0
             self.worker.submit(clip.Moment(begin, t + dc.post_roll_s, f"duel-{result}", start or t, test))
 
+    def skip(self, seq: int | None) -> None:
+        """OBS isn't recording, so there's nothing to clip: ignore the game, but keep up with the
+        strip's counter so that what happened meanwhile isn't reported as missed afterwards."""
+        s = self.tracker.stop()
+        if s or self.duel_start is not None:
+            say(f"dropped the {'duel' if self.duel_start is not None else f'{s.tier}x streak'} in progress: "
+                "OBS stopped recording")
+            self.duel_start = None
+            self.log.write("dropped")
+        if seq is not None:
+            self.last_seq = seq
+
     def on_reading(self, seq: int, event: str, t: float) -> None:
         if self.last_seq is None:
             self.last_seq = seq          # first sight of the strip: baseline, not an event...
@@ -155,6 +160,7 @@ class Watcher:
         prev, self.last_seq = self.last_seq, seq
         if event == "idle":              # addon reloaded (/reloadui, zoning): counter restarted
             say("addon restarted (reload or loading screen)")
+            self.duel_start = None
             return
         missed = (seq - prev) % 8 - 1
         if missed:
@@ -170,49 +176,35 @@ class Watcher:
             self.duel_finished(t, won=event == "duel_won")
 
 
+STRIP_GONE_S = 2.0    # the strip flickers when menus open; only call it gone after this long
+
+
 def run(cfg: Config, use_obs: bool = True) -> None:
     log = SessionLog(cfg.logs_dir)
-    worker = None
+    link = worker = None
     if use_obs:
-        obs, clips_dir = connect_obs(cfg)
-        info = obs.info()
-        say(f"OBS {info.get('obs')} connected, replay buffer running, clips go to {clips_dir}")
-        worker = ClipWorker(cfg, obs, clips_dir, log)
+        link = ObsLink(cfg, say)
+        link.start()
+        worker = ClipWorker(cfg, link, log)
         worker.start()
     else:
         say("running without OBS: streaks are logged, no clips saved")
-    grab = Grabber(cfg.screen.region, cfg.screen.monitor, cfg.screen.backend)
-    say(f"reading screen region {cfg.screen.region} on monitor {cfg.screen.monitor} with {grab.backend}"
-        + (f" ({'; '.join(grab.errors)})" if grab.errors else ""))
-    say(f"log: {log.path}")
-    say("waiting for the HighlightReel strip (it shows in battlegrounds, duels, or after /hr test). Ctrl+C to stop.")
+    grab = Grabber(cfg.screen.region, cfg.screen.monitor, cfg.screen.backend, say=say)
+    say(f"reading monitor {grab.active_monitor} with {grab.backend}"
+        + (f" ({'; '.join(grab.errors)})" if grab.errors else "") + f", log: {log.path}")
+    say("Ctrl+C to stop")
     log.write("start", region=cfg.screen.region, backend=grab.backend)
 
     decoder = StripDecoder()
     w = Watcher(cfg, worker, log)
+    status = Status(say, log)
     period = 1.0 / max(1, cfg.screen.fps)
-    seen = lost_said = False
-    lost_since: float | None = None
+    gate = Gate(link, w, status)
     try:
         while True:
             t0 = time.time()
             r = decoder.read(grab.grab())
-            if r:
-                if not seen:
-                    say(f"strip found at x={r.x} y={r.y}, cell {r.cell:.1f}px (seq {r.seq}, {r.event})")
-                    log.write("strip_found", x=r.x, y=r.y, cell=r.cell)
-                elif lost_said:
-                    say("strip back")
-                seen, lost_said, lost_since = True, False, None
-                w.on_reading(r.seq, r.event, t0)
-            elif seen:
-                if lost_since is None:
-                    lost_since = t0
-                elif not lost_said and t0 - lost_since > 2:
-                    say("strip not visible (left the battleground, duel over, menu open, or alt-tabbed)")
-                    log.write("strip_lost")
-                    lost_said = True
-            w.tick(t0)
+            gate.frame(r, grab.problem, t0)
             time.sleep(max(0.0, period - (time.time() - t0)))
     except KeyboardInterrupt:
         say("stopping")
@@ -225,3 +217,39 @@ def run(cfg: Config, use_obs: bool = True) -> None:
         if worker:
             worker.finish()
         log.write("stop")
+
+
+class Gate:
+    """Runs once per frame: says what state we're in, and lets the watcher see the game only while
+    everything needed for a clip is in place."""
+
+    def __init__(self, link: ObsLink | None, watcher: Watcher, status: Status):
+        self.link, self.watcher, self.status = link, watcher, status
+        self.strip_at = 0.0        # when the strip was last seen
+        self.epoch = link.epoch if link else 0
+
+    def frame(self, r: Reading | None, screen_problem: str | None, t: float) -> None:
+        if r:
+            self.strip_at = t
+        state = current_state(self.link, screen_problem, t - self.strip_at <= STRIP_GONE_S)
+        if state:
+            self.status.set(state)
+        if self.link:
+            # Compare epochs too: the buffer can stop and start between two frames.
+            epoch, ready = self.link.epoch, self.link.ready
+            restarted, self.epoch = epoch != self.epoch, epoch
+            if restarted or not ready:
+                self.watcher.skip(r.seq if r else None)
+                return
+        if r:
+            self.watcher.on_reading(r.seq, r.event, t)
+        self.watcher.tick(t)
+
+
+def current_state(link: ObsLink | None, screen_problem: str | None, strip_visible: bool) -> State | None:
+    """The first thing standing in the way, or WATCHING. None while OBS hasn't been looked at yet."""
+    if link and not link.ready:
+        return link.state
+    if strip_visible:
+        return State.WATCHING
+    return State.NO_SCREEN if screen_problem else State.WAITING_STRIP

@@ -16,6 +16,7 @@ from highlightreel.app import SessionLog, Watcher   # noqa: E402
 from tests.helpers import strip_colors              # noqa: E402
 
 X, Y, CELL = 40, 30, 9   # where the test window draws the strip, on the primary monitor
+REGION = [30, 20, 230, 120]   # leaves out the corner, where a running ESO draws the real strip
 
 
 @pytest.fixture(scope="module")
@@ -53,7 +54,7 @@ def _read(grabber, decoder, tries=20):
 
 @pytest.mark.parametrize("backend", ["dxcam", "mss"])
 def test_capture_and_decode(strip_window, backend):
-    g = Grabber([0, 0, 200, 100], monitor=0, backend=backend)
+    g = Grabber(REGION, monitor=0, backend=backend)
     d = StripDecoder()
     try:
         for seq, event in [(0, "idle"), (1, "kill"), (2, "death"), (7, "test")]:
@@ -61,7 +62,7 @@ def test_capture_and_decode(strip_window, backend):
             r = _read(g, d)
             assert r is not None, f"strip not seen with {backend}"
             assert (r.seq, r.event) == (seq, event)
-            assert abs(r.x - X) <= 1 and abs(r.cell - CELL) <= 1
+            assert abs(r.x - (X - REGION[0])) <= 1 and abs(r.cell - CELL) <= 1
     finally:
         g.close()
 
@@ -72,7 +73,7 @@ def test_screen_to_streak(strip_window, tmp_path):
     cfg.streak.window_s = 1.5
     log = SessionLog(tmp_path)
     w = Watcher(cfg, None, log)
-    g = Grabber([0, 0, 200, 100], monitor=0, backend="dxcam")
+    g = Grabber(REGION, monitor=0, backend="dxcam")
     d = StripDecoder()
     finished = []
     w._finished = lambda s: s and finished.append(s)   # capture instead of clipping
@@ -94,3 +95,29 @@ def test_screen_to_streak(strip_window, tmp_path):
     finally:
         g.close()
     assert len(finished) == 1 and finished[0].tier == 3
+
+
+@pytest.mark.parametrize("backend", ["dxcam", "mss"])
+def test_recovers_after_screen_change(strip_window, backend, monkeypatch):
+    """The real capture is reopened after Windows takes it away, and after the screens change."""
+    from highlightreel import screen
+    said = []
+    g = Grabber(REGION, monitor=0, backend=backend, say=said.append)
+    d = StripDecoder()
+    try:
+        strip_window(1, "kill")
+        assert _read(g, d)
+        if backend == "dxcam":      # what dxcam sees when a screen is switched off
+            old = g._cam
+            monkeypatch.setattr(old._duplicator, "update_frame", lambda **_: False)
+            assert g.grab() is None
+            strip_window(2, "kill")
+            assert _read(g, d).seq == 2
+            assert g._cam is not old
+        g._layout, g._next_check = ("other",), 0.0
+        strip_window(3, "death")
+        assert _read(g, d).seq == 3
+        assert g._layout == screen.screen_layout() != ()
+        assert "screens changed, reconnecting" in said
+    finally:
+        g.close()
